@@ -52,7 +52,35 @@ KR_SYMBOL_NAMES = {
     "028300.KQ": "HLB",
 }
 
+KR_SYMBOL_NAMES.update({
+    "^KS11": "KOSPI Composite",
+    "^KQ11": "KOSDAQ Composite",
+    "069500.KS": "KODEX 200",
+    "102110.KS": "TIGER 200",
+    "278530.KS": "KODEX 200TR",
+    "226490.KS": "KODEX KOSPI",
+    "229200.KS": "KODEX KOSDAQ150",
+    "232080.KS": "TIGER KOSDAQ150",
+    "091160.KS": "KODEX Semiconductor",
+    "305720.KS": "KODEX 2차전지산업",
+    "364980.KS": "TIGER 2차전지테마",
+    "360750.KS": "TIGER 미국S&P500",
+    "379800.KS": "KODEX 미국S&P500TR",
+    "133690.KS": "TIGER 미국나스닥100",
+    "379810.KS": "KODEX 미국나스닥100TR",
+})
+
 KR_NAME_TO_SYMBOL = {name.upper(): symbol for symbol, name in KR_SYMBOL_NAMES.items()}
+KR_ALIAS_TO_SYMBOL = {
+    "KOSPI": "^KS11",
+    "코스피": "^KS11",
+    "KOSDAQ": "^KQ11",
+    "코스닥": "^KQ11",
+    "KODEX200": "069500.KS",
+    "TIGER200": "102110.KS",
+    "KODEXKOSDAQ150": "229200.KS",
+    "TIGERKOSDAQ150": "232080.KS",
+}
 NEWS_ALIASES = {
     "005930.KS": ["삼성전자", "samsung", "samsung electronics"],
     "000660.KS": ["sk하이닉스", "hynix", "sk hynix"],
@@ -68,12 +96,19 @@ LOCAL_SEARCH_ITEMS = [
     for symbol, name in KR_SYMBOL_NAMES.items()
 ] + [
     {"symbol": "AAPL", "name": "Apple", "market": "US", "type": "주식"},
+    {"symbol": "AAPL", "name": "애플", "market": "US", "type": "주식"},
     {"symbol": "MSFT", "name": "Microsoft", "market": "US", "type": "주식"},
+    {"symbol": "MSFT", "name": "마이크로소프트", "market": "US", "type": "주식"},
     {"symbol": "NVDA", "name": "NVIDIA", "market": "US", "type": "주식"},
+    {"symbol": "NVDA", "name": "엔비디아", "market": "US", "type": "주식"},
     {"symbol": "TSLA", "name": "Tesla", "market": "US", "type": "주식"},
+    {"symbol": "TSLA", "name": "테슬라", "market": "US", "type": "주식"},
     {"symbol": "AMZN", "name": "Amazon", "market": "US", "type": "주식"},
+    {"symbol": "AMZN", "name": "아마존", "market": "US", "type": "주식"},
     {"symbol": "GOOGL", "name": "Alphabet", "market": "US", "type": "주식"},
+    {"symbol": "GOOGL", "name": "구글", "market": "US", "type": "주식"},
     {"symbol": "META", "name": "Meta", "market": "US", "type": "주식"},
+    {"symbol": "META", "name": "메타", "market": "US", "type": "주식"},
     {"symbol": "VOO", "name": "Vanguard S&P 500 ETF", "market": "US", "type": "ETF"},
     {"symbol": "VTI", "name": "Vanguard Total Stock Market ETF", "market": "US", "type": "ETF"},
     {"symbol": "SCHD", "name": "Schwab US Dividend Equity ETF", "market": "US", "type": "ETF"},
@@ -106,6 +141,12 @@ POPULAR_SYMBOLS = {
     ],
     "US_LISTED_300": [],
     "KR_LISTED_300": [],
+    "KR_INDEX": ["^KS11", "^KQ11"],
+    "KR_ETF": [
+        "069500.KS", "102110.KS", "278530.KS", "226490.KS",
+        "229200.KS", "232080.KS", "091160.KS", "305720.KS",
+        "364980.KS", "360750.KS", "379800.KS", "133690.KS", "379810.KS",
+    ],
     "KR": [
         "005930.KS", "000660.KS", "373220.KS", "207940.KS", "005380.KS", "000270.KS",
         "068270.KS", "105560.KS", "035420.KS", "005490.KS", "012330.KS", "055550.KS",
@@ -272,7 +313,12 @@ def fetch_us_listed_symbols(limit=300):
     priority = {symbol: index for index, symbol in enumerate(POPULAR_SYMBOLS["US_WIDE"])}
     unique.sort(key=lambda row: (priority.get(row["symbol"], 10_000), row["symbol"]))
     write_cached_json(path, unique)
-    return [row["symbol"] for row in unique[:limit]]
+    symbols = [row["symbol"] for row in unique[:limit]]
+    if symbols:
+        return symbols
+    fallback = POPULAR_SYMBOLS["US_WIDE"] + POPULAR_SYMBOLS["US_LARGE"]
+    seen = set()
+    return [symbol for symbol in fallback if not (symbol in seen or seen.add(symbol))][:limit]
 
 
 def is_kr_fund_like(name):
@@ -361,11 +407,18 @@ def kr_dynamic_name(symbol):
 def normalize_symbol(raw):
     value = raw.strip()
     upper = value.upper()
+    compact = value.replace(" ", "")
+    compact_upper = compact.upper()
+    if upper in KR_ALIAS_TO_SYMBOL:
+        return KR_ALIAS_TO_SYMBOL[upper]
+    if compact in KR_ALIAS_TO_SYMBOL:
+        return KR_ALIAS_TO_SYMBOL[compact]
+    if compact_upper in KR_ALIAS_TO_SYMBOL:
+        return KR_ALIAS_TO_SYMBOL[compact_upper]
     if upper in KR_NAME_TO_SYMBOL:
         return KR_NAME_TO_SYMBOL[upper]
-    compact = value.replace(" ", "")
-    if compact.upper() in KR_NAME_TO_SYMBOL:
-        return KR_NAME_TO_SYMBOL[compact.upper()]
+    if compact_upper in KR_NAME_TO_SYMBOL:
+        return KR_NAME_TO_SYMBOL[compact_upper]
     if compact.isdigit() and len(compact) == 6:
         return f"{compact}.KS"
     return upper

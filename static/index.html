@@ -23,6 +23,8 @@
           <button class="tab-btn" data-market-tab="ETF">ETF</button>
           <button class="tab-btn" data-market-tab="DIVIDEND">배당</button>
           <button class="tab-btn" data-market-tab="KR">한국</button>
+          <button class="tab-btn" data-market-tab="KR_INDEX">코스피/코스닥</button>
+          <button class="tab-btn" data-market-tab="KR_ETF">국내 ETF</button>
           <button class="tab-btn" data-market-tab="KR_LISTED_300">한국 300</button>
         </div>
         <div class="search-box">
@@ -48,6 +50,8 @@
             <option value="ETF">ETF 중심</option>
             <option value="DIVIDEND">배당 후보</option>
             <option value="KR">한국 대표주</option>
+            <option value="KR_INDEX">코스피/코스닥</option>
+            <option value="KR_ETF">국내 ETF</option>
             <option value="KR_LISTED_300">한국 전체 샘플 300</option>
           </select>
         </div>
@@ -153,10 +157,18 @@
 
       <section class="panel picks-panel">
         <div class="panel-head">
-          <h2>현재 먼저 볼 후보</h2>
-          <span>위험이 0인 종목만 찾는 게 아니라, 상대적으로 덜 불안한 순서입니다.</span>
+          <h2>지금 1차 매수 후보</h2>
+          <span>방금 불러온 시세 기준으로, 오늘 바로 넣어도 되는지 더 단호하게 거릅니다.</span>
         </div>
         <div id="candidatePicks" class="candidate-grid"></div>
+      </section>
+
+      <section class="panel watch-panel">
+        <div class="panel-head">
+          <h2>관심종목 저장</h2>
+          <span>오늘 사지 않아도 다음에 같은 기준으로 다시 확인할 후보입니다.</span>
+        </div>
+        <div id="watchList" class="watch-list"></div>
       </section>
 
       <section class="panel allocation-panel">
@@ -168,6 +180,7 @@
           <label>투자할 금액(원)<input id="allocationAmount" type="number" value="10000000" /></label>
           <label>최대 종목 수<input id="allocationCount" type="number" value="5" min="2" max="10" /></label>
           <label>한 종목 최대 비중(%)<input id="maxPositionPct" type="number" value="35" min="10" max="60" /></label>
+          <label>가정 보유 기간(개월)<input id="holdingMonths" type="number" value="12" min="1" max="60" /></label>
         </div>
         <div id="allocationPlan" class="allocation-grid"></div>
       </section>

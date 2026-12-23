@@ -2,6 +2,8 @@ const state = {
   stocks: [],
   selected: null,
   paper: JSON.parse(localStorage.getItem("paperTrades") || "[]"),
+  watchlist: JSON.parse(localStorage.getItem("watchlist") || "[]"),
+  thesis: JSON.parse(localStorage.getItem("buyThesis") || "{}"),
   baskets: [],
   tax: null,
   marketMode: "US",
@@ -12,6 +14,13 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+
+const escapeHtml = (value) => String(value ?? "")
+  .replaceAll("&", "&amp;")
+  .replaceAll("<", "&lt;")
+  .replaceAll(">", "&gt;")
+  .replaceAll('"', "&quot;")
+  .replaceAll("'", "&#039;");
 
 const fmt = (value, digits = 2) => {
   if (value === null || value === undefined || Number.isNaN(value)) return "-";
@@ -58,7 +67,10 @@ const verdictHelp = (verdict) => {
 function isKoreanMode() {
   const market = $("market").value;
   const symbols = $("symbols").value;
-  return market === "KR" || market === "KR_LISTED_300" || /\.K[QS]\b/i.test(symbols) || /[가-힣]/.test(symbols);
+  return ["KR", "KR_INDEX", "KR_ETF", "KR_LISTED_300"].includes(market)
+    || /\.K[QS]\b/i.test(symbols)
+    || /\^K(S|Q)11/i.test(symbols)
+    || /[가-힣]/.test(symbols);
 }
 
 function displayTitle(stock) {
@@ -83,6 +95,80 @@ function sortedCandidates(stocks) {
   return [...stocks].sort((a, b) => candidateScore(a) - candidateScore(b));
 }
 
+function nowBuyDecision(stock) {
+  const rsi = stock.indicators.rsi14 ?? 50;
+  const month = stock.changes.month ?? 0;
+  const week = stock.changes.week ?? 0;
+  const price = stock.price || 0;
+  const sma20 = stock.indicators.sma20 || null;
+  const sma60 = stock.indicators.sma60 || null;
+  const priceToSma20 = sma20 ? price / sma20 : 1;
+  const priceToSma60 = sma60 ? price / sma60 : 1;
+  const volumeRatio = stock.indicators.volumeRatio ?? 1;
+  const blockers = [];
+  const reasons = [];
+  let action = "오늘 제외";
+  let tone = "danger";
+  let buyPct = 0;
+
+  if (stock.verdict === "위험" || stock.entry?.action === "피하기") blockers.push("위험 판정");
+  if (rsi >= 75) blockers.push("RSI 과열");
+  if (month >= 25) blockers.push("1개월 급등");
+  if (week >= 18) blockers.push("1주 급등");
+  if (priceToSma20 >= 1.18) blockers.push("20일 평균보다 너무 높음");
+  if (volumeRatio >= 3) blockers.push("거래량 쏠림");
+
+  const calmTrend = rsi >= 38 && rsi <= 66
+    && month >= -8 && month <= 12
+    && priceToSma20 <= 1.05
+    && priceToSma60 >= 0.97
+    && stock.riskScore <= 3;
+  const oversoldBounce = rsi >= 25 && rsi <= 38
+    && month >= -18 && month <= 4
+    && priceToSma20 <= 1.03
+    && stock.riskScore <= 6;
+  const cautiousEntry = rsi > 38 && rsi <= 70
+    && month > 12 && month <= 20
+    && priceToSma20 <= 1.1
+    && stock.riskScore <= 4;
+
+  if (!blockers.length && calmTrend) {
+    action = "지금 1차 가능";
+    tone = "good";
+    buyPct = 20;
+    reasons.push("과열이 심하지 않고 20/60일 평균과 괴리가 작습니다.");
+  } else if (!blockers.length && oversoldBounce) {
+    action = "반등 베팅 소액";
+    tone = "watch";
+    buyPct = 10;
+    reasons.push("많이 눌린 구간이라 1주 맛보기만 가능합니다.");
+  } else if (!blockers.length && cautiousEntry) {
+    action = "추격 말고 소액";
+    tone = "warn";
+    buyPct = 10;
+    reasons.push("추세는 살아 있지만 이미 오른 편이라 작게만 접근합니다.");
+  }
+
+  if (!reasons.length && blockers.length) reasons.push(`${blockers.slice(0, 2).join(", ")} 때문에 지금은 제외합니다.`);
+  if (!reasons.length) reasons.push("조건이 애매해서 매수 후보에서 뒤로 미룹니다.");
+  if (sma20) reasons.push(`현재가는 20일 평균 대비 ${fmt((priceToSma20 - 1) * 100, 1)}%입니다.`);
+
+  const score = (tone === "good" ? 0 : tone === "watch" ? 10 : tone === "warn" ? 20 : 100)
+    + stock.riskScore * 4
+    + Math.max(0, rsi - 62) * 0.8
+    + Math.max(0, month - 8) * 0.6
+    + Math.max(0, priceToSma20 - 1) * 30
+    - (tone === "watch" ? Math.max(0, 35 - rsi) * 0.4 : 0);
+
+  return { action, tone, buyPct, reasons, blockers, score };
+}
+
+function nowBuyCandidates(stocks) {
+  return [...stocks]
+    .map((stock) => ({ stock, decision: nowBuyDecision(stock) }))
+    .sort((a, b) => a.decision.score - b.decision.score);
+}
+
 function allocationWeight(stock) {
   const month = stock.changes.month ?? 0;
   const year = stock.changes.year ?? 0;
@@ -99,6 +185,72 @@ function allocationCandidates(stocks) {
   return sortedCandidates(stocks)
     .filter((stock) => stock.verdict !== "위험")
     .filter((stock) => (stock.indicators.rsi14 ?? 50) < 78);
+}
+
+function preBuyCheck(stock) {
+  const rsi = stock.indicators.rsi14 ?? 50;
+  const month = stock.changes.month ?? 0;
+  const volumeRatio = stock.indicators.volumeRatio ?? 1;
+  const badNews = (stock.news || []).filter((item) => item.sentiment === "악재").length;
+  const blockers = [];
+  const cautions = [];
+  const positives = [];
+
+  if (stock.verdict === "위험" || stock.entry?.action === "피하기") blockers.push("앱의 기본 판정이 위험/피하기입니다.");
+  if (rsi >= 75) blockers.push(`RSI가 ${fmt(rsi, 1)}로 과열 구간입니다.`);
+  if (month >= 18) blockers.push(`최근 1개월에 ${fmt(month, 1)}% 올라 추격매수 위험이 큽니다.`);
+  if (badNews >= 2) blockers.push("최근 뉴스에 악재가 여러 개 잡혔습니다.");
+
+  if (stock.entry?.action === "대기") cautions.push("진입 판단이 대기라서 오늘 바로 들어갈 이유가 약합니다.");
+  if (rsi >= 68 && rsi < 75) cautions.push(`RSI가 ${fmt(rsi, 1)}로 다소 높은 편입니다.`);
+  if (month >= 8 && month < 18) cautions.push(`최근 1개월에 ${fmt(month, 1)}% 상승해 분할 접근이 낫습니다.`);
+  if (volumeRatio >= 2.5) cautions.push(`거래량이 20일 평균의 ${fmt(volumeRatio, 1)}배라 단기 변동성이 클 수 있습니다.`);
+  if (badNews === 1) cautions.push("최근 뉴스에 악재가 하나 있어 확인이 필요합니다.");
+
+  if (stock.entry?.action === "진입 가능") positives.push("진입 판단은 가능 쪽입니다.");
+  if (stock.riskScore <= 3) positives.push(`위험점수 ${stock.riskScore}로 낮은 편입니다.`);
+  if (rsi >= 35 && rsi <= 65) positives.push(`RSI ${fmt(rsi, 1)}로 과열/침체가 심하지 않습니다.`);
+  if (month > -8 && month < 8) positives.push("최근 1개월 움직임이 과하게 치우치지 않았습니다.");
+
+  let action = "소액 분할 가능";
+  let tone = "watch";
+  if (blockers.length) {
+    action = "오늘은 대기";
+    tone = "danger";
+  } else if (cautions.length >= 2 || stock.entry?.action === "분할만") {
+    action = "분할매수만";
+    tone = "warn";
+  } else if (positives.length >= 3) {
+    action = "소액 진입 가능";
+    tone = "good";
+  }
+
+  const amount = Number($("allocationAmount")?.value || $("investmentKrw")?.value || 0);
+  const maxPct = Math.max(10, Math.min(60, Number($("maxPositionPct")?.value || 35)));
+  const firstBuyPct = tone === "good" ? Math.min(maxPct, 25) : tone === "warn" ? Math.min(maxPct, 15) : 0;
+  const firstBuyWon = amount * firstBuyPct / 100;
+  const fx = stock.currency === "USD" ? 1350 : 1;
+  const qty = firstBuyWon > 0 ? Math.floor(firstBuyWon / ((stock.price || 1) * fx)) : 0;
+
+  return { action, tone, blockers, cautions, positives, firstBuyPct, firstBuyWon, qty };
+}
+
+function plannedAllocationRows(candidates, pcts, amount) {
+  return candidates.map((stock, index) => {
+    const pctValue = pcts[index];
+    const won = amount * pctValue / 100;
+    const fx = stock.currency === "USD" ? 1350 : 1;
+    const qty = Math.floor(won / ((stock.price || 1) * fx));
+    const dividendYield = stock.dividend.dividendYieldPct || 0;
+    const withholding = stock.currency === "USD" ? 0.85 : 0.846;
+    return {
+      stock,
+      pctValue,
+      won,
+      qty,
+      afterTaxDividend: won * dividendYield / 100 * withholding,
+    };
+  });
 }
 
 function setMarketMode() {
@@ -340,11 +492,86 @@ function renderOverviewCharts(stocks = filteredStocks()) {
   drawRiskYieldChart(stocks);
   drawDividendChart(stocks);
   renderCandidatePicks(stocks);
+  renderWatchlist();
 }
 
 function bindChartButtons() {
   document.querySelectorAll("[data-chart-symbol]").forEach((button) => {
     button.addEventListener("click", () => selectStock(button.dataset.chartSymbol));
+  });
+}
+
+function saveWatchlist() {
+  localStorage.setItem("watchlist", JSON.stringify(state.watchlist));
+}
+
+function saveThesis() {
+  localStorage.setItem("buyThesis", JSON.stringify(state.thesis));
+}
+
+function watchSnapshot(stock) {
+  return {
+    symbol: stock.symbol,
+    name: displayTitle(stock),
+    subtitle: displaySubtitle(stock),
+    price: stock.price,
+    currency: stock.currency,
+    verdict: stock.verdict,
+    entry: stock.entry?.action || "-",
+    riskScore: stock.riskScore,
+    rsi: stock.indicators.rsi14 ?? null,
+    month: stock.changes.month ?? null,
+    savedAt: new Date().toISOString(),
+  };
+}
+
+function toggleWatch(symbol) {
+  const stock = state.stocks.find((item) => item.symbol === symbol);
+  if (!stock) return;
+  const exists = state.watchlist.some((item) => item.symbol === symbol);
+  state.watchlist = exists
+    ? state.watchlist.filter((item) => item.symbol !== symbol)
+    : [watchSnapshot(stock), ...state.watchlist.filter((item) => item.symbol !== symbol)].slice(0, 30);
+  saveWatchlist();
+  renderWatchlist();
+  if (state.selected?.symbol === symbol) selectStock(symbol);
+}
+
+function renderWatchlist() {
+  const target = $("watchList");
+  if (!target) return;
+  if (!state.watchlist.length) {
+    target.innerHTML = `<div class="empty">종목 상세 리포트에서 관심 저장을 누르면 여기에 모입니다.</div>`;
+    return;
+  }
+  target.innerHTML = state.watchlist.map((item) => {
+    const live = state.stocks.find((stock) => stock.symbol === item.symbol);
+    const priceNow = live?.price ?? item.price;
+    const change = item.price ? ((priceNow - item.price) / item.price) * 100 : null;
+    return `
+      <button class="watch-item" data-watch-symbol="${escapeHtml(item.symbol)}">
+        <span class="watch-main"><strong>${escapeHtml(live ? displayTitle(live) : item.name)}</strong><em>${escapeHtml(item.symbol)} · 저장가 ${fmt(item.price)} ${escapeHtml(item.currency)}</em></span>
+        <span class="watch-pill ${entryClass(live?.entry?.action || item.entry)}">${escapeHtml(live?.entry?.action || item.entry)}</span>
+        <span class="${change === null || change >= 0 ? "up" : "down"}">${change === null ? "-" : `${change >= 0 ? "+" : ""}${fmt(change)}%`}</span>
+        <span>위험 ${live?.riskScore ?? item.riskScore}</span>
+        <span>${new Date(item.savedAt).toLocaleDateString("ko-KR")}</span>
+        <span class="watch-remove" data-remove-watch="${escapeHtml(item.symbol)}">삭제</span>
+      </button>
+    `;
+  }).join("");
+  document.querySelectorAll("[data-watch-symbol]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      if (event.target.dataset.removeWatch) return;
+      const symbol = button.dataset.watchSymbol;
+      if (state.stocks.some((stock) => stock.symbol === symbol)) selectStock(symbol);
+      else $("symbols").value = symbol;
+    });
+  });
+  document.querySelectorAll("[data-remove-watch]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      toggleWatch(button.dataset.removeWatch);
+    });
   });
 }
 
@@ -355,15 +582,25 @@ function renderCandidatePicks(stocks = filteredStocks()) {
     target.innerHTML = `<div class="empty">조건에 맞는 후보가 없습니다. 필터를 조금 느슨하게 해보세요.</div>`;
     return;
   }
-  target.innerHTML = sortedCandidates(stocks).slice(0, 5).map((stock, index) => `
-    <button class="candidate-card" data-chart-symbol="${stock.symbol}">
+  const amount = Number($("allocationAmount")?.value || $("investmentKrw")?.value || 0);
+  const ranked = nowBuyCandidates(stocks);
+  const actionable = ranked.filter(({ decision }) => decision.tone !== "danger").slice(0, 5);
+  const rows = actionable.length ? actionable : ranked.slice(0, 5);
+  target.innerHTML = rows.map(({ stock, decision }, index) => {
+    const firstBuyWon = amount && decision.buyPct ? amount * decision.buyPct / 100 : 0;
+    const fx = stock.currency === "USD" ? 1350 : 1;
+    const qty = firstBuyWon ? Math.max(1, Math.floor(firstBuyWon / ((stock.price || 1) * fx))) : 0;
+    return `
+    <button class="candidate-card now-${decision.tone}" data-chart-symbol="${stock.symbol}">
       <span class="candidate-rank">${index + 1}</span>
       <span class="candidate-title"><strong>${displayTitle(stock)}</strong><em>${displaySubtitle(stock)}</em></span>
-      <span class="badge ${badgeClass(stock.verdict)}">${stock.verdict}</span>
-      <p>${verdictHelp(stock.verdict)}</p>
-      <span class="candidate-stats">위험 ${stock.riskScore} · 1개월 ${stock.changes.month === null ? "-" : `${fmt(stock.changes.month)}%`} · 배당 ${fmt(stock.dividend.dividendYieldPct)}%</span>
+      <span class="now-action ${decision.tone}">${decision.action}</span>
+      <p>${decision.reasons[0]}</p>
+      <span class="candidate-stats">현재 ${money(stock, stock.price)} · 1개월 ${stock.changes.month === null ? "-" : `${fmt(stock.changes.month)}%`} · RSI ${fmt(stock.indicators.rsi14)} · 위험 ${stock.riskScore}</span>
+      <span class="candidate-buy">${decision.buyPct ? `예시: 투자금의 ${decision.buyPct}%${qty ? `, 대략 ${qty.toLocaleString("ko-KR")}주` : ""}` : "오늘은 매수 후보 아님"}</span>
     </button>
-  `).join("");
+  `;
+  }).join("");
   bindChartButtons();
 }
 
@@ -373,6 +610,7 @@ function renderAllocationPlan(stocks = filteredStocks()) {
   const amount = Number($("allocationAmount")?.value || $("investmentKrw").value || 0);
   const count = Math.max(2, Math.min(10, Number($("allocationCount")?.value || 5)));
   const maxPct = Math.max(10, Math.min(60, Number($("maxPositionPct")?.value || 35)));
+  const holdingMonths = Math.max(1, Math.min(60, Number($("holdingMonths")?.value || 12)));
   const candidates = allocationCandidates(stocks).slice(0, count);
 
   if (!amount || amount <= 0) {
@@ -399,16 +637,33 @@ function renderAllocationPlan(stocks = filteredStocks()) {
   }
   const pctTotal = pcts.reduce((sum, value) => sum + value, 0);
   pcts = pcts.map((value) => value / pctTotal * 100);
+  const rows = plannedAllocationRows(candidates, pcts, amount);
+  const expectedReturnPct = Number($("expectedReturnPct")?.value || 0);
+  const expectedProfit = amount * expectedReturnPct / 100;
+  const stressLoss = amount * 0.05;
+  const annualDividend = rows.reduce((sum, row) => sum + row.afterTaxDividend, 0);
+  const top = rows[0];
+  const topNames = rows.slice(0, Math.min(3, rows.length)).map((row) => displayTitle(row.stock)).join(", ");
 
   target.innerHTML = `
+    <div class="allocation-conclusion">
+      <div>
+        <span>오늘의 결론</span>
+        <strong>${top ? `${displayTitle(top.stock)} 중심으로 ${rows.length}개 분산` : "분산 후보 없음"}</strong>
+        <p>${topNames} 순서로 먼저 검토하세요. 이 박스는 매수 지시가 아니라, 현재 필터와 입력값으로 만든 보수적 실행 예시입니다.</p>
+      </div>
+      <div class="conclusion-metrics">
+        <div><span>투자금</span><strong>${krw(amount)}</strong></div>
+        <div><span>가정 수익</span><strong>${expectedReturnPct ? krw(expectedProfit) : "-"}</strong><em>${expectedReturnPct ? `${holdingMonths}개월 동안 ${fmt(expectedReturnPct)}% 상승 시` : "예상 수익률 입력 필요"}</em></div>
+        <div><span>세후 연 배당</span><strong>${annualDividend ? krw(annualDividend) : "-"}</strong><em>현재 배당률 기준</em></div>
+        <div><span>-5% 흔들림</span><strong class="down">-${krw(stressLoss)}</strong><em>감당 가능 여부 확인</em></div>
+      </div>
+    </div>
     <div class="allocation-note">
       <strong>추천 방식</strong>
       <span>위험 종목은 제외하고, 위험점수·RSI·최근 추세·배당률을 섞어 분산했습니다. 수익 보장이 아니라 첫 매수 계획용 가이드입니다.</span>
     </div>
-    ${candidates.map((stock, index) => {
-      const pctValue = pcts[index];
-      const won = amount * pctValue / 100;
-      const qty = stock.currency === "KRW" ? Math.floor(won / stock.price) : Math.floor(won / ((stock.price || 1) * 1350));
+    ${rows.map(({ stock, pctValue, won, qty }) => {
       return `
         <button class="allocation-row" data-chart-symbol="${stock.symbol}">
           <span class="allocation-main"><strong>${displayTitle(stock)}</strong><em>${displaySubtitle(stock)}</em></span>
@@ -541,6 +796,7 @@ function renderLoadingState(message) {
   $("divMetric").textContent = "-";
   $("pagination").innerHTML = "";
   $("candidatePicks").innerHTML = `<div class="empty">분석 중입니다.</div>`;
+  renderWatchlist();
   $("returnChart").innerHTML = `<div class="chart-empty">분석 중...</div>`;
   $("riskYieldChart").innerHTML = `<div class="chart-empty">분석 중...</div>`;
   $("dividendChart").innerHTML = `<div class="chart-empty">분석 중...</div>`;
@@ -585,6 +841,15 @@ function selectStock(symbol) {
   if (!stock) return;
   state.selected = stock;
   const dividend = stock.dividend;
+  const buyCheck = preBuyCheck(stock);
+  const thesis = state.thesis[stock.symbol] || {};
+  const reasons = thesis.reasons || ["", "", ""];
+  const isWatched = state.watchlist.some((item) => item.symbol === stock.symbol);
+  const buyCheckItems = [
+    ...buyCheck.blockers.map((text) => ({ text, type: "stop" })),
+    ...buyCheck.cautions.map((text) => ({ text, type: "caution" })),
+    ...buyCheck.positives.map((text) => ({ text, type: "ok" })),
+  ].slice(0, 6);
   $("detail").className = "detail";
   $("detail").innerHTML = `
     <div class="price-line">
@@ -595,6 +860,31 @@ function selectStock(symbol) {
       <strong>${money(stock, stock.price)}</strong>
     </div>
     <canvas id="chart" class="chart"></canvas>
+    <div class="detail-actions">
+      <button id="watchToggle" type="button" class="ghost">${isWatched ? "관심 해제" : "관심 저장"}</button>
+      <button id="saveThesisBtn" type="button">매수 이유 저장</button>
+    </div>
+    <div class="buy-check ${buyCheck.tone}">
+      <div>
+        <span>매수 직전 체크</span>
+        <strong>${buyCheck.action}</strong>
+        <p>${buyCheck.firstBuyWon ? `첫 진입은 최대 ${krw(buyCheck.firstBuyWon)} 정도, 대략 ${buyCheck.qty.toLocaleString("ko-KR")}주 이하로 제한하는 예시입니다.` : "지금은 새로 사기보다 관찰하거나 기존 계획을 다시 확인하는 쪽이 낫습니다."}</p>
+      </div>
+      <ul>
+        ${buyCheckItems.length ? buyCheckItems.map((item) => `<li class="${item.type}">${item.text}</li>`).join("") : `<li class="caution">판단할 데이터가 부족합니다.</li>`}
+      </ul>
+    </div>
+    <div class="thesis-box">
+      <div>
+        <strong>매수 이유 기록</strong>
+        <span>이 4칸을 못 채우면 아직 매수하지 않는 쪽으로 판단합니다.</span>
+      </div>
+      <label>이유 1<input id="reason1" value="${escapeHtml(reasons[0])}" placeholder="예: ETF라 분산이 충분하다" /></label>
+      <label>이유 2<input id="reason2" value="${escapeHtml(reasons[1])}" placeholder="예: 과열이 아니고 장기 보유 목적이다" /></label>
+      <label>이유 3<input id="reason3" value="${escapeHtml(reasons[2])}" placeholder="예: 배당/성장 중 어느 쪽을 기대한다" /></label>
+      <label class="wide">틀렸을 때 팔 기준<input id="exitRule" value="${escapeHtml(thesis.exitRule || "")}" placeholder="예: 매수 이유가 깨지거나 -10%에서 재검토" /></label>
+      <p id="thesisStatus">${thesis.savedAt ? `${new Date(thesis.savedAt).toLocaleString("ko-KR")} 저장됨` : "아직 저장된 매수 이유가 없습니다."}</p>
+    </div>
     <div class="stat-grid">
       <div><span>진입 판단</span><strong>${stock.entry?.action || "-"}</strong></div>
       <div><span>판정</span><strong>${stock.verdict}</strong></div>
@@ -630,6 +920,20 @@ function selectStock(symbol) {
     </div>
   `;
   drawChart($("chart"), stock.history);
+  $("watchToggle").addEventListener("click", () => toggleWatch(stock.symbol));
+  $("saveThesisBtn").addEventListener("click", () => {
+    const savedReasons = [1, 2, 3].map((index) => $(`reason${index}`).value.trim());
+    const exitRule = $("exitRule").value.trim();
+    state.thesis[stock.symbol] = {
+      symbol: stock.symbol,
+      name: displayTitle(stock),
+      reasons: savedReasons,
+      exitRule,
+      savedAt: new Date().toISOString(),
+    };
+    saveThesis();
+    $("thesisStatus").textContent = "저장했습니다. 이제 나중에 판단을 복기할 수 있습니다.";
+  });
 }
 
 function addPaperTrade(symbol) {
@@ -783,9 +1087,12 @@ document.querySelectorAll("[data-entry-filter]").forEach((button) => {
   button.addEventListener("click", () => setEntryFilter(button.dataset.entryFilter));
 });
 ["investmentKrw", "expectedReturnPct", "usedDeduction", "feePct"].forEach((id) => {
-  $(id).addEventListener("input", calculateTax);
+  $(id).addEventListener("input", () => {
+    calculateTax();
+    renderAllocationPlan();
+  });
 });
-["allocationAmount", "allocationCount", "maxPositionPct"].forEach((id) => {
+["allocationAmount", "allocationCount", "maxPositionPct", "holdingMonths"].forEach((id) => {
   $(id).addEventListener("input", () => renderAllocationPlan());
 });
 $("clearPaper").addEventListener("click", () => {
@@ -797,6 +1104,7 @@ $("clearPaper").addEventListener("click", () => {
 });
 
 renderPaper();
+renderWatchlist();
 setMarketMode();
 calculateTax();
 analyze();
